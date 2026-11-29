@@ -1,1 +1,1 @@
-"""Carrinho inteligente: regras de associação com Apriori."""
+"""Core modules for the Carrinho Inteligente application."""

@@ -413,8 +413,9 @@ def traduzir_produto(produto: str) -> str:
     if not resultado:
         return "Produto sem descrição"
 
-    # Deixa os termos conhecidos legíveis sem modificar códigos/modelos próprios.
-    return resultado[:1].upper() + resultado[1:]
+    # Os rótulos do modelo são padronizados em maiúsculas; na tela,
+    # devolve uma apresentação simples em português, com caixa normal.
+    return resultado[:1].upper() + resultado[1:].lower()
 
 
 def normalizar_busca(texto: str) -> str:

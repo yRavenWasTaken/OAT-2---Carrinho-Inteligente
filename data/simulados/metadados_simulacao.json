@@ -1,0 +1,26 @@
+{
+  "tipo_de_dados": "simulado",
+  "fonte_de_referencia": "UCI Machine Learning Repository - Online Retail",
+  "doi": "10.24432/C5BW33",
+  "seed": 42,
+  "compras_simuladas": 6000,
+  "linhas_de_produtos": 28654,
+  "tipos_de_produtos": 54,
+  "itens_por_compra": [
+    2,
+    6
+  ],
+  "quantidade_por_item": {
+    "minimo": 1,
+    "maximo": 4,
+    "probabilidades": {
+      "1": 0.68,
+      "2": 0.2,
+      "3": 0.08,
+      "4": 0.04
+    }
+  },
+  "ruido_controlado": 0.15,
+  "minimo_de_ocorrencias_no_original": 60,
+  "observacao": "As compras são novas combinações sintéticas; IDs, clientes e cestas originais não são copiados."
+}

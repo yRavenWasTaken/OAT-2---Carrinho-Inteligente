@@ -17,12 +17,11 @@ from src.association import (  # noqa: E402
     validar_carrinho,
 )
 from src.cart import adicionar_produto, remover_produto  # noqa: E402
-from src.catalogo import filtrar_produtos, traduzir_produto  # noqa: E402
+from src.catalogo import traduzir_produto  # noqa: E402
 from src.train_model import carregar_ou_treinar  # noqa: E402
 
 st.set_page_config(
     page_title="Carrinho Inteligente",
-    page_icon="🛒",
     layout="centered",
     initial_sidebar_state="collapsed",
 )
@@ -45,6 +44,63 @@ st.markdown(
       div[data-testid="stMetricValue"] { color: #3F2D55; }
       .stTabs [data-baseweb="tab-list"] { gap: 1rem; }
       .stTabs [data-baseweb="tab"] { padding: .35rem .2rem; }
+
+      /* Cabeçalho de ordenação das sugestões, inspirado em cabeçalhos de tabela. */
+      .sort-table-heading {
+        color: #81798A;
+        font-size: .70rem;
+        font-weight: 650;
+        letter-spacing: .045em;
+        text-transform: uppercase;
+        padding: .40rem .15rem .58rem .15rem;
+        border-bottom: 1px solid #DED8E5;
+        min-height: 2.45rem;
+        display: flex;
+        align-items: center;
+      }
+      .sort-table-value {
+        color: #3F2D55;
+        font-size: .94rem;
+        font-weight: 650;
+        text-align: right;
+        padding: .35rem .12rem;
+        font-variant-numeric: tabular-nums;
+      }
+      .st-key-sort_confidence_header button,
+      .st-key-sort_lift_header button {
+        width: 100%;
+        min-height: 2.45rem;
+        padding: .40rem .15rem .58rem .15rem;
+        border: 0 !important;
+        border-bottom: 1px solid #DED8E5 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+        background: transparent !important;
+        color: #81798A !important;
+        font-size: .70rem !important;
+        font-weight: 650 !important;
+        letter-spacing: .045em;
+        text-transform: uppercase;
+        justify-content: center;
+        white-space: nowrap;
+      }
+      .st-key-sort_confidence_header button > div,
+      .st-key-sort_lift_header button > div {
+        white-space: nowrap;
+        flex-wrap: nowrap;
+      }
+      .st-key-sort_confidence_header button:hover,
+      .st-key-sort_lift_header button:hover {
+        color: #7652A8 !important;
+        border-bottom: 2px solid #A78BC7 !important;
+        background: rgba(118, 82, 168, .035) !important;
+      }
+      .st-key-sort_confidence_header button[data-testid="stBaseButton-primary"],
+      .st-key-sort_lift_header button[data-testid="stBaseButton-primary"] {
+        color: #7652A8 !important;
+        border-bottom: 2px solid #7652A8 !important;
+        background: rgba(118, 82, 168, .045) !important;
+      }
     </style>
     """,
     unsafe_allow_html=True,
@@ -71,8 +127,8 @@ try:
 except Exception as exc:
     st.error("Não foi possível carregar o recomendador.")
     st.write(
-        "Confira se as bibliotecas foram instaladas e se o arquivo de segurança "
-        "Online Retail.xlsx está na pasta data/raw/."
+        "Confira se as bibliotecas foram instaladas e se o arquivo "
+        "data/simulados/compras_simuladas.csv está presente."
     )
     st.code(str(exc))
     st.stop()
@@ -93,58 +149,91 @@ if "carrinho_produtos" not in st.session_state:
 if "sugestoes_atuais" not in st.session_state:
     st.session_state["sugestoes_atuais"] = None
 
+if "produto_busca" not in st.session_state:
+    st.session_state["produto_busca"] = None
+
+
+def adicionar_produto_selecionado() -> None:
+    """Adiciona ao carrinho assim que o usuário clica em uma opção da busca."""
+    produto = st.session_state.get("produto_busca")
+    if not produto:
+        return
+
+    try:
+        st.session_state["carrinho_produtos"] = adicionar_produto(
+            st.session_state["carrinho_produtos"],
+            produto,
+            produtos,
+            limite=MAX_CART_ITEMS,
+        )
+        st.session_state["sugestoes_atuais"] = None
+        st.session_state["feedback_adicao"] = (
+            "success",
+            f"{traduzir_produto(produto)} adicionado ao carrinho.",
+        )
+    except ValueError as exc:
+        st.session_state["feedback_adicao"] = ("warning", str(exc))
+    finally:
+        # Limpa o campo para permitir outra busca sem afetar os itens já adicionados.
+        st.session_state["produto_busca"] = None
+
+
+def alternar_ordenacao(campo: str) -> None:
+    """Seleciona o campo e alterna entre ordem crescente e decrescente."""
+    campo_atual = st.session_state.get("campo_ordenacao_sugestoes", "lift")
+    if campo_atual == campo:
+        st.session_state["ordem_decrescente_sugestoes"] = not st.session_state.get(
+            "ordem_decrescente_sugestoes", True
+        )
+    else:
+        st.session_state["campo_ordenacao_sugestoes"] = campo
+        # Ao trocar de métrica, começa mostrando o maior valor.
+        st.session_state["ordem_decrescente_sugestoes"] = True
+
+
+if "campo_ordenacao_sugestoes" not in st.session_state:
+    st.session_state["campo_ordenacao_sugestoes"] = "lift"
+if "ordem_decrescente_sugestoes" not in st.session_state:
+    st.session_state["ordem_decrescente_sugestoes"] = True
+
+
 aba_carrinho, aba_como_funciona = st.tabs(["Carrinho", "Como funciona"])
 
 with aba_carrinho:
     st.subheader("Adicionar produtos")
     st.write(
-        "Pesquise um produto, escolha um resultado e clique em **Adicionar ao carrinho**. "
-        "Depois, repita a busca para incluir outros itens."
-    )
-
-    busca = st.text_input(
-        "Buscar produto",
-        placeholder="Ex.: xícara, talher, prato, vela...",
-        key="busca_catalogo",
+        "Comece a digitar o nome do produto. As opções são filtradas na hora; "
+        "clique em um resultado para adicioná-lo diretamente ao carrinho."
     )
 
     carrinho = st.session_state["carrinho_produtos"]
+    disponiveis = [produto for produto in produtos if produto not in carrinho]
 
-    if not busca.strip():
-        st.info("Digite o nome de um produto para ver as opções disponíveis.")
-    else:
-        encontrados = filtrar_produtos(produtos, busca)
-        disponiveis = [produto for produto in encontrados if produto not in carrinho]
+    st.selectbox(
+        "Buscar produto",
+        options=disponiveis,
+        index=None,
+        format_func=traduzir_produto,
+        placeholder="Digite para encontrar um produto...",
+        key="produto_busca",
+        on_change=adicionar_produto_selecionado,
+        disabled=len(carrinho) >= MAX_CART_ITEMS,
+        help=(
+            "Digite para filtrar os produtos e clique em uma opção. "
+            "O produto será adicionado sem precisar pressionar Enter ou outro botão."
+        ),
+    )
 
-        if not encontrados:
-            st.warning("Nenhum produto encontrado. Tente outro termo.")
-        elif not disponiveis:
-            st.info("Você já adicionou ao carrinho todos os produtos encontrados nesta busca.")
+    if len(carrinho) >= MAX_CART_ITEMS:
+        st.info(f"O carrinho atingiu o limite de {MAX_CART_ITEMS} produtos.")
+
+    feedback = st.session_state.pop("feedback_adicao", None)
+    if feedback:
+        tipo, mensagem = feedback
+        if tipo == "success":
+            st.success(mensagem)
         else:
-            with st.form("form_adicionar_produto", clear_on_submit=True):
-                produto_escolhido = st.selectbox(
-                    "Produtos encontrados",
-                    options=disponiveis,
-                    format_func=traduzir_produto,
-                    help="Escolha um produto por vez. Você pode repetir a busca quantas vezes quiser.",
-                )
-                adicionar = st.form_submit_button(
-                    "Adicionar ao carrinho", type="primary", use_container_width=True
-                )
-
-            if adicionar:
-                try:
-                    st.session_state["carrinho_produtos"] = adicionar_produto(
-                        st.session_state["carrinho_produtos"],
-                        produto_escolhido,
-                        produtos,
-                        limite=MAX_CART_ITEMS,
-                    )
-                    st.session_state["sugestoes_atuais"] = None
-                    st.success(f"{traduzir_produto(produto_escolhido)} adicionado ao carrinho.")
-                    st.rerun()
-                except ValueError as exc:
-                    st.warning(str(exc))
+            st.warning(mensagem)
 
     st.divider()
     carrinho = st.session_state["carrinho_produtos"]
@@ -212,8 +301,52 @@ with aba_carrinho:
                 "As sugestões são produtos adicionais. A indicação 'Baseado em' mostra "
                 "quais itens do carrinho ativaram cada regra."
             )
-            for posicao, sugestao in enumerate(sugestoes, start=1):
-                col_produto, col_conf, col_lift = st.columns([5, 1.35, 1.1])
+
+            campo_ordenacao = st.session_state["campo_ordenacao_sugestoes"]
+            ordem_decrescente = st.session_state["ordem_decrescente_sugestoes"]
+
+            col_produto, col_conf, col_lift = st.columns([5, 1.4, 1.4])
+            with col_produto:
+                st.markdown('<div class="sort-table-heading">Produto</div>', unsafe_allow_html=True)
+            with col_conf:
+                seta_conf = (
+                    ("▼" if ordem_decrescente else "▲")
+                    if campo_ordenacao == "confidence"
+                    else "↕"
+                )
+                st.button(
+                    f"Confiança {seta_conf}",
+                    key="sort_confidence_header",
+                    type="primary" if campo_ordenacao == "confidence" else "secondary",
+                    use_container_width=True,
+                    on_click=alternar_ordenacao,
+                    args=("confidence",),
+                    help="Clique para ordenar pela confiança. Clique novamente para inverter a ordem.",
+                )
+            with col_lift:
+                seta_lift = (
+                    ("▼" if ordem_decrescente else "▲")
+                    if campo_ordenacao == "lift"
+                    else "↕"
+                )
+                st.button(
+                    f"Elevação {seta_lift}",
+                    key="sort_lift_header",
+                    type="primary" if campo_ordenacao == "lift" else "secondary",
+                    use_container_width=True,
+                    on_click=alternar_ordenacao,
+                    args=("lift",),
+                    help="Clique para ordenar pela elevação. Clique novamente para inverter a ordem.",
+                )
+
+            sugestoes_ordenadas = sorted(
+                sugestoes,
+                key=lambda item: float(item[campo_ordenacao]),
+                reverse=ordem_decrescente,
+            )
+
+            for posicao, sugestao in enumerate(sugestoes_ordenadas, start=1):
+                col_produto, col_conf, col_lift = st.columns([5, 1.4, 1.4])
                 with col_produto:
                     st.markdown(f"**{posicao}. {traduzir_produto(sugestao['product'])}**")
                     antecedente = " + ".join(
@@ -222,9 +355,15 @@ with aba_carrinho:
                     )
                     st.caption(f"Baseado em: {antecedente}")
                 with col_conf:
-                    st.metric("Confiança", f"{sugestao['confidence']:.1%}")
+                    st.markdown(
+                        f'<div class="sort-table-value">{sugestao["confidence"]:.1%}</div>',
+                        unsafe_allow_html=True,
+                    )
                 with col_lift:
-                    st.metric("Lift", f"{sugestao['lift']:.2f}")
+                    st.markdown(
+                        f'<div class="sort-table-value">{sugestao["lift"]:.2f}x</div>',
+                        unsafe_allow_html=True,
+                    )
                 if posicao < len(sugestoes):
                     st.divider()
         else:
@@ -237,38 +376,51 @@ with aba_como_funciona:
     st.subheader("Como funciona")
     st.markdown(
         "O site utiliza **regras de associação (Apriori)** para identificar produtos "
-        "que aparecem juntos em compras anteriores. Ao informar um carrinho, o sistema "
+        "que aparecem juntos nas compras simuladas. Ao informar um carrinho, o sistema "
         "procura associações compatíveis e apresenta até cinco sugestões."
     )
 
     st.markdown("**Dados utilizados**")
     st.write(
-        "Dataset **Online Retail**, do UCI Machine Learning Repository. São 541.909 "
-        "registros de itens de notas fiscais de uma loja britânica, referentes ao período "
-        "de dezembro de 2010 a dezembro de 2011. A loja vende artigos para casa, cozinha, "
-        "decoração e presentes; as associações refletem esse perfil de compras."
+        "O site utiliza uma **base simulada**, criada por um script a partir dos padrões "
+        "de compra do dataset público Online Retail, do UCI Machine Learning Repository. "
+        "As descrições originais foram agrupadas em tipos genéricos de produtos em português, "
+        "sem marcas, cores ou variações de estampa como itens separados."
+    )
+    total_linhas = f"{modelo['stats']['raw_rows']:,}".replace(",", ".")
+    total_compras = f"{modelo['stats']['transactions']:,}".replace(",", ".")
+    st.write(
+        f"A base contém {total_linhas} registros de produtos, organizados em "
+        f"{total_compras} compras simuladas e {len(produtos)} tipos padronizados."
+    )
+    st.write(
+        "O gerador utiliza frequências e coocorrências observadas no conjunto original "
+        "para montar novas compras. O tamanho das compras varia de 2 a 6 tipos de produto, "
+        "com 15% de escolhas com ruído controlado. Cada registro recebe uma quantidade "
+        "simulada de 1 a 4 unidades. Nenhum número de nota ou identificador de cliente "
+        "original é reutilizado."
     )
     st.markdown(
-        "Fonte: [UCI Machine Learning Repository](https://archive.ics.uci.edu/dataset/352/online+retail)."
+        "**Fonte de referência:** [UCI Machine Learning Repository – Online Retail](https://archive.ics.uci.edu/dataset/352/online+retail), DOI 10.24432/C5BW33. "
+        "Os dados usados pelo recomendador são simulados, não são as transações originais."
     )
 
     st.markdown("**Preparação e avaliação**")
     st.write(
-        "Registros inválidos, pedidos cancelados e cobranças que não representam produtos "
-        "são removidos. Os itens são agrupados por nota fiscal para formar cada carrinho. "
-        "A base é dividida em 80% para treinamento e 20% para teste."
+        "Cada compra simulada é agrupada pelo seu identificador e contém tipos de produto "
+        "sem repetição. A base é dividida em 80% para treinamento e 20% para teste."
     )
     total_notas = f"{modelo['stats']['transactions']:,}".replace(",", ".")
     total_regras = f"{len(regras):,}".replace(",", ".")
     st.write(
-        f"Foram consideradas {total_notas} notas válidas, "
+        f"Foram consideradas {total_notas} compras válidas, "
         f"com {len(produtos)} produtos no catálogo e {total_regras} regras encontradas."
     )
 
-    st.markdown("**Confiança, lift e resultado**")
+    st.markdown("**Confiança, elevação e resultado**")
     st.write(
         "A confiança mostra a frequência com que um produto aparece quando os itens "
-        "da regra estão no carrinho. O lift compara essa associação com a frequência "
+        "da regra estão no carrinho. A elevação compara essa associação com a frequência "
         "normal do produto: valores acima de 1 indicam uma associação positiva."
     )
     met_col1, met_col2 = st.columns(2)
@@ -287,4 +439,3 @@ with aba_como_funciona:
         "foi encontrado entre as cinco sugestões."
     )
 
-st.caption("Projeto acadêmico demonstrativo. As sugestões representam associações encontradas em compras anteriores.")

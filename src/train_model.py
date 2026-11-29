@@ -9,36 +9,36 @@ import joblib
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-RAW_DIR = ROOT / "data" / "raw"
+SIMULATED_DIR = ROOT / "data" / "simulados"
+SIMULATED_FILE = SIMULATED_DIR / "compras_simuladas.csv"
 ARTIFACT_DIR = ROOT / "artifacts"
-RAW_FILE = RAW_DIR / "Online Retail.xlsx"
 ARTIFACT_PATH = ARTIFACT_DIR / "modelo_associacao.joblib"
 
 RANDOM_STATE = 42
-MAX_PRODUCTS = 200
+MAX_PRODUCTS = 60
 MIN_SUPPORT = 0.0035
 MIN_CONFIDENCE = 0.20
 MAX_ITEMSET_SIZE = 3
 TEST_SIZE = 0.20
-MODEL_VERSION = 2
+MODEL_VERSION = 4
 
 
-def _ler_excel_local() -> pd.DataFrame:
-    if not RAW_FILE.exists():
+def carregar_dataset_simulado() -> pd.DataFrame:
+    """Carrega a base sintética em português gerada a partir do Online Retail."""
+    if not SIMULATED_FILE.exists():
         raise FileNotFoundError(
-            f"Arquivo não encontrado: {RAW_FILE}. Baixe 'Online Retail.xlsx' da UCI "
-            "e coloque-o na pasta data/raw/."
+            f"Dataset simulado não encontrado: {SIMULATED_FILE}. "
+            "Execute primeiro: python -m scripts.gerar_dataset_simulado"
         )
-    dados = pd.read_excel(
-        RAW_FILE,
-        engine="openpyxl",
-        usecols=["InvoiceNo", "Description", "Quantity"],
-    )
+
+    dados = pd.read_csv(SIMULATED_FILE, encoding="utf-8-sig")
     if not _tem_colunas_essenciais(dados):
         raise ValueError(
-            "O arquivo local do Online Retail não contém InvoiceNo, Description e Quantity."
+            "A base simulada precisa conter ID_Compra, Produto e Quantidade."
         )
-    dados.attrs["dataset_source"] = "backup_local"
+    dados.attrs["dataset_source"] = "simulado"
+    dados.attrs["dataset_name"] = "Compras simuladas baseadas no Online Retail (UCI)"
+    dados.attrs["source_reference"] = "UCI Machine Learning Repository, Online Retail, DOI 10.24432/C5BW33"
     return dados
 
 
@@ -49,64 +49,10 @@ def _tem_colunas_essenciais(dados: Any) -> bool:
         str(coluna).strip().lower().replace("_", "").replace(" ", "")
         for coluna in dados.columns
     }
-    return {"invoiceno", "description", "quantity"}.issubset(nomes)
-
-
-def carregar_dataset_uci() -> pd.DataFrame:
-    """Obtém o Online Retail pela API ucimlrepo, preservando InvoiceNo.
-
-    `data.original` contém IDs, features e targets. O InvoiceNo é essencial
-    para agrupar os produtos da mesma nota fiscal em um carrinho.
-    """
-    try:
-        from ucimlrepo import fetch_ucirepo
-    except ImportError as exc:
-        if RAW_FILE.exists():
-            return _ler_excel_local()
-        raise RuntimeError(
-            "A biblioteca ucimlrepo não está instalada. Execute: "
-            "python -m pip install -r requirements.txt"
-        ) from exc
-
-    try:
-        online_retail = fetch_ucirepo(id=352)
-        dados = getattr(online_retail.data, "original", None)
-
-        # Compatibilidade defensiva: se original não vier completo, reagrupa
-        # as colunas de ID, características e alvo em suas linhas originais.
-        if not _tem_colunas_essenciais(dados):
-            partes = [
-                parte
-                for parte in (
-                    getattr(online_retail.data, "ids", None),
-                    getattr(online_retail.data, "features", None),
-                    getattr(online_retail.data, "targets", None),
-                )
-                if isinstance(parte, pd.DataFrame) and not parte.empty
-            ]
-            if partes:
-                reconstruido = pd.concat(partes, axis=1)
-                if _tem_colunas_essenciais(reconstruido):
-                    dados = reconstruido
-
-        if not _tem_colunas_essenciais(dados):
-            raise ValueError(
-                "A resposta da UCI não contém InvoiceNo, Description e Quantity."
-            )
-        dados = dados.copy()
-        dados.attrs["dataset_source"] = "uci_api"
-        return dados
-
-    except Exception as exc:
-        # Alternativa explícita para redes que bloqueiam a API da UCI.
-        if RAW_FILE.exists():
-            return _ler_excel_local()
-        raise RuntimeError(
-            "Não foi possível baixar o Online Retail pela API da UCI. "
-            "Verifique a internet ou baixe o Excel oficial e coloque-o em "
-            "data/raw/Online Retail.xlsx. Fonte: "
-            "https://archive.ics.uci.edu/dataset/352/online+retail"
-        ) from exc
+    tem_compra = bool({"invoiceno", "idcompra", "compraid"} & nomes)
+    tem_produto = bool({"description", "produto"} & nomes)
+    tem_quantidade = bool({"quantity", "quantidade"} & nomes)
+    return tem_compra and tem_produto and tem_quantidade
 
 
 def _normalizar_colunas(df: pd.DataFrame) -> pd.DataFrame:
@@ -116,8 +62,12 @@ def _normalizar_colunas(df: pd.DataFrame) -> pd.DataFrame:
     }
     aliases = {
         "invoiceno": "InvoiceNo",
+        "idcompra": "InvoiceNo",
+        "compraid": "InvoiceNo",
         "description": "Description",
+        "produto": "Description",
         "quantity": "Quantity",
+        "quantidade": "Quantity",
     }
     renomear = {
         coluna_original: nome_padrao
@@ -130,15 +80,19 @@ def _normalizar_colunas(df: pd.DataFrame) -> pd.DataFrame:
 def preparar_transacoes(
     base: pd.DataFrame | Path,
 ) -> tuple[list[list[str]], dict[str, int]]:
-    """Limpa os registros e transforma cada nota fiscal em uma cesta.
+    """Limpa o CSV e transforma cada compra simulada em uma cesta.
 
-    Remove dados ausentes, cancelamentos, quantidades não positivas e linhas
-    administrativas. Cada produto aparece no máximo uma vez por nota.
+    Remove campos ausentes e quantidades inválidas. Cada tipo de produto aparece
+    no máximo uma vez por compra.
     """
     if isinstance(base, pd.DataFrame):
         df = base.copy()
     else:
-        df = pd.read_excel(base, engine="openpyxl")
+        caminho = Path(base)
+        if caminho.suffix.lower() == ".csv":
+            df = pd.read_csv(caminho, encoding="utf-8-sig")
+        else:
+            raise ValueError("O treinamento atual espera o CSV simulado em português.")
 
     df = _normalizar_colunas(df)
     raw_rows = int(len(df))
@@ -303,7 +257,7 @@ def treinar_e_salvar() -> dict:
     """Treina, avalia e salva o modelo para reutilização pelo site."""
     from src.association import construir_indice_regras
 
-    base = carregar_dataset_uci()
+    base = carregar_dataset_simulado()
     transacoes, stats = preparar_transacoes(base)
     treino_bruto, teste_bruto = separar_treino_teste(transacoes)
 
@@ -328,7 +282,8 @@ def treinar_e_salvar() -> dict:
 
     stats.update(
         {
-            "dataset_source": base.attrs.get("dataset_source", "uci_api"),
+            "dataset_source": base.attrs.get("dataset_source", "simulado"),
+            "dataset_name": base.attrs.get("dataset_name", "Compras simuladas"),
             "transactions": total_transacoes_validas,
             "train_transactions": len(treino),
             "test_transactions": len(teste),
@@ -356,8 +311,8 @@ def treinar_e_salvar() -> dict:
             "random_state": RANDOM_STATE,
         },
         "source": (
-            "UCI Machine Learning Repository — Online Retail (ID 352, via ucimlrepo) "
-            "— DOI 10.24432/C5BW33"
+            "Base simulada gerada por script a partir de frequências e coocorrências "
+            "agregadas do UCI Machine Learning Repository — Online Retail — DOI 10.24432/C5BW33"
         ),
     }
 
@@ -385,11 +340,10 @@ def carregar_ou_treinar() -> dict:
 
 
 if __name__ == "__main__":
-    print("Treinando recomendador com o dataset público UCI Online Retail...")
+    print("Treinando recomendador com a base simulada em português...")
     modelo = treinar_e_salvar()
     print(f"Modelo salvo em: {ARTIFACT_PATH}")
-    fonte = modelo["stats"].get("dataset_source", "uci_api")
-    print(f"Fonte dos dados: {'arquivo local' if fonte == 'backup_local' else 'UCI via API'}")
+    print("Fonte dos dados: base simulada baseada em padrões agregados do Online Retail (UCI)")
     print(f"Linhas da base: {modelo['stats']['raw_rows']:,}".replace(",", "."))
     print(f"Notas válidas: {modelo['stats']['transactions']:,}".replace(",", "."))
     print(f"Produtos no catálogo: {len(modelo['products'])}")
